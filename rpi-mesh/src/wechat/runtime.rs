@@ -32,6 +32,13 @@ const SEEN_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// could not retire anything.
 const SEEN_MAX: usize = 512;
 
+/// How long an inbound context token stays usable for outbound MEDIA sends
+/// after the message it came from. The server answers `ret -2` for older
+/// tokens (observed ≈4 min after the message). Text replies do not need a
+/// token at all (stale → retry without), so only the media path consumes
+/// this window.
+pub const CONTEXT_TOKEN_TTL_MS: i64 = 5 * 60 * 1000;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RuntimeState {
     #[serde(default)]
@@ -40,6 +47,16 @@ pub struct RuntimeState {
     /// after each delivered message.
     #[serde(default)]
     pub seen: HashMap<String, i64>,
+    /// Latest inbound context token + when it was observed. The token can
+    /// only be minted by a real inbound message (the media sendmessage
+    /// `prepare` step demands a fresh one), so it is shared here: any
+    /// instance may send media right after the user's last message, not
+    /// just the instance that received it. The blob is encrypted at rest
+    /// (channel_state secret::encrypt) and round-trips over the wire.
+    #[serde(default)]
+    pub context_token: String,
+    #[serde(default)]
+    pub context_token_at: i64,
 }
 
 /// Load the runtime blob. `None` (no row, unparseable row) is the clean
@@ -65,6 +82,56 @@ pub fn record_seen(mesh: &Channel, state: &mut RuntimeState, message_id: &str, n
     }
     state.seen.insert(message_id.to_string(), now);
     save(mesh, state);
+}
+
+/// Publish a freshly observed inbound context token so that ANY instance
+/// (not just the poller that received the message) can send media while it
+/// is still fresh. Called by the bridge when it mints its in-memory token.
+pub fn record_context_token(mesh: &Channel, state: &mut RuntimeState, token: &str, now: i64) {
+    if token.is_empty() {
+        return;
+    }
+    state.context_token = token.to_string();
+    state.context_token_at = now;
+    save(mesh, state);
+}
+
+/// The freshest known context token for media sends: the caller's own
+/// observation when it has one, else the newest token any instance
+/// published — but only inside the freshness window (a token older than
+/// [`CONTEXT_TOKEN_TTL_MS`] is refused up front: the server would answer
+/// `ret -2` anyway, and an honest early "ask the user to send a message"
+/// beats a cryptic prepare-failed).
+pub fn media_context_token(
+    mesh: &Channel,
+    own: Option<&str>,
+    own_at: i64,
+    now: i64,
+) -> Option<String> {
+    let shared = load(mesh);
+    media_token_decision(own, own_at, now, shared.as_ref())
+}
+
+/// The pure decision behind [`media_context_token`], split out for tests
+/// (the store-backed wrapper needs a live `Channel`).
+fn media_token_decision(
+    own: Option<&str>,
+    own_at: i64,
+    now: i64,
+    shared: Option<&RuntimeState>,
+) -> Option<String> {
+    let own_ok = own
+        .filter(|t| !t.is_empty())
+        .filter(|_| now - own_at <= CONTEXT_TOKEN_TTL_MS)
+        .map(str::to_string);
+    if let Some(token) = own_ok {
+        return Some(token);
+    }
+    let state = shared?;
+    if state.context_token.is_empty() || now - state.context_token_at > CONTEXT_TOKEN_TTL_MS {
+        return None;
+    }
+    Some(state.context_token.clone())
 }
 
 /// Drop expired entries, then the oldest overflow beyond [`SEEN_MAX`].
@@ -108,6 +175,7 @@ impl SeenGate {
         RuntimeState {
             cursor: cursor.to_string(),
             seen: self.seen,
+            ..RuntimeState::default()
         }
     }
 }
@@ -165,5 +233,74 @@ mod tests {
         assert_eq!(state.seen.len(), 2);
         assert!(!state.seen.contains_key(""));
         assert_eq!(state.cursor, "cursor-8");
+    }
+
+    #[test]
+    fn context_token_round_trips_and_respects_freshness() {
+        let mut state = RuntimeState::default();
+        state.cursor = "c".into();
+        state.seen.insert("m1".into(), 1);
+        // Same fields `record_context_token` writes.
+        state.context_token = "tok-1".into();
+        state.context_token_at = 10_000;
+        let value = serde_json::to_value(&state).unwrap();
+        let back: RuntimeState = serde_json::from_value(value).unwrap();
+        assert_eq!(back.context_token, "tok-1");
+        assert_eq!(back.context_token_at, 10_000);
+        assert_eq!(back.cursor, "c");
+        assert!(back.seen.contains_key("m1"));
+    }
+
+    #[test]
+    fn media_token_prefers_own_then_shared_within_window() {
+        let now = 100_000i64;
+        // Own fresh token wins.
+        assert_eq!(
+            media_token_for_test(Some("own"), now - 1_000, now, Some(("shared", now - 2_000))),
+            Some("own".into())
+        );
+        // Own token past the window falls back to a fresher shared one.
+        assert_eq!(
+            media_token_for_test(
+                Some("own"),
+                now - CONTEXT_TOKEN_TTL_MS - 1,
+                now,
+                Some(("shared", now - 2_000))
+            ),
+            Some("shared".into())
+        );
+        // No own token: the shared one is used inside the window…
+        assert_eq!(
+            media_token_for_test(None, 0, now, Some(("shared", now - 1_000))),
+            Some("shared".into())
+        );
+        // …and refused past it.
+        assert_eq!(
+            media_token_for_test(
+                None,
+                0,
+                now,
+                Some(("shared", now - CONTEXT_TOKEN_TTL_MS - 1))
+            ),
+            None
+        );
+        // Nothing anywhere → None.
+        assert_eq!(media_token_for_test(None, 0, now, None), None);
+    }
+
+    /// `media_context_token` without a real store: asserts the pure
+    /// decision fn the store-backed wrapper delegates to.
+    fn media_token_for_test(
+        own: Option<&str>,
+        own_at: i64,
+        now: i64,
+        shared: Option<(&str, i64)>,
+    ) -> Option<String> {
+        let shared = shared.map(|(token, at)| RuntimeState {
+            context_token: token.to_string(),
+            context_token_at: at,
+            ..RuntimeState::default()
+        });
+        media_token_decision(own, own_at, now, shared.as_ref())
     }
 }

@@ -66,7 +66,7 @@ fn parse_and_validate(
 }
 
 async fn send_media(
-    _mesh: &std::sync::Arc<crate::wechat::channel::Channel>,
+    mesh: &std::sync::Arc<crate::wechat::channel::Channel>,
     client: &IlinkClient,
     user_id: &str,
     path: &Path,
@@ -146,16 +146,25 @@ async fn send_media(
         })
     };
 
+    let context_token = match context_token {
+        Some(token) => Some(token.to_string()),
+        // No local token: fall back to the newest token any instance
+        // published in the shared runtime blob (see runtime::media_context_token).
+        None => crate::wechat::runtime::media_context_token(mesh, None, 0, rpi_mesh_core::now_ms()),
+    };
     match client
-        .send_media_message(user_id, context_token, serde_json::json!([item]))
+        .send_media_message(user_id, context_token.as_deref(), serde_json::json!([item]))
         .await
     {
         Ok(()) => Ok(file_name),
         Err(crate::wechat::error::IlinkError::Api { code: Some(-2), .. }) => {
-            client
-                .send_media_message(user_id, None, serde_json::json!([item]))
-                .await?;
-            Ok(file_name)
+            // A stale token — the message it came from is too old. Text
+            // replies recover by dropping the token; the media sendmessage
+            // `prepare` step cannot, so retrying without it just fails
+            // again. Say what actually unblocks the user.
+            Err(crate::wechat::error::IlinkError::Protocol(
+                "context token 已过期：请先在微信里给机器人发一条消息，再重试发送".into(),
+            ))
         }
         Err(other) => Err(other),
     }
@@ -273,16 +282,28 @@ extern "C" fn send_poll(
                                     Err(error) => Err(error.to_string()),
                                 };
                             match client {
-                                Ok(client) => runtime
-                                    .block_on(send_media(
+                                Ok(client) => {
+                                    // Freshness-checked token: own if fresh,
+                                    // else the newest one published by any
+                                    // instance (see runtime::media_context_token).
+                                    let now = rpi_mesh_core::now_ms();
+                                    let token = crate::wechat::runtime::media_context_token(
                                         &mesh,
-                                        &client,
-                                        &credentials.user_id,
-                                        std::path::Path::new(&path),
-                                        is_image,
                                         mesh.context_token().as_deref(),
-                                    ))
-                                    .map_err(|e| e.to_string()),
+                                        mesh.context_token_at(),
+                                        now,
+                                    );
+                                    runtime
+                                        .block_on(send_media(
+                                            &mesh,
+                                            &client,
+                                            &credentials.user_id,
+                                            std::path::Path::new(&path),
+                                            is_image,
+                                            token.as_deref(),
+                                        ))
+                                        .map_err(|e| e.to_string())
+                                }
                                 Err(error) => Err(error),
                             }
                         }

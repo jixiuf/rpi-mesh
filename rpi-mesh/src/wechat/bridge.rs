@@ -419,6 +419,14 @@ pub async fn run(mesh: Arc<Channel>, ctx: BridgeContext) -> StopReason {
                     if !incoming.context_token.is_empty() {
                         context_token = Some(incoming.context_token.clone());
                         mesh.set_context_token(Some(&incoming.context_token));
+                        // Publish for the other instances: media sends from
+                        // a non-poller instance need the newest token too.
+                        crate::wechat::runtime::record_context_token(
+                            &mesh,
+                            &mut runtime,
+                            &incoming.context_token,
+                            rpi_mesh_core::now_ms(),
+                        );
                     }
                     deliver(&mesh, &ctx, incoming, context_token.as_deref(), &mut batch).await;
                     // Persist AFTER delivery (at-least-once: a crash between

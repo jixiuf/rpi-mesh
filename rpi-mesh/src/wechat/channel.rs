@@ -128,6 +128,9 @@ pub struct Channel {
     /// Latest context_token from the last inbound message (media sendmessage
     /// requires it; -2 = stale → retried without token by the caller).
     context_token: Mutex<Option<String>>,
+    /// When `context_token` was minted (now_ms at the last inbound message).
+    /// Consumed by the media-send freshness window.
+    context_token_at: Mutex<i64>,
     /// The WeChat bridge may inject agent input / show notices.
     pub disabled: AtomicBool,
     /// Set when the bridge stopped with SessionExpired: the credentials no
@@ -166,6 +169,7 @@ impl Channel {
             user_id: Mutex::new(None),
             credentials: Mutex::new(None),
             context_token: Mutex::new(None),
+            context_token_at: Mutex::new(0),
             bridge_stop: Mutex::new(None),
             lease_alive: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
@@ -334,6 +338,10 @@ impl Channel {
     /// Refresh the shared context token (called on every authorized inbound).
     pub fn set_context_token(&self, token: Option<&str>) {
         *self.context_token.lock().unwrap_or_else(|p| p.into_inner()) = token.map(str::to_string);
+        *self
+            .context_token_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = rpi_mesh_core::now_ms();
     }
 
     pub fn context_token(&self) -> Option<String> {
@@ -341,6 +349,14 @@ impl Channel {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// When the current `context_token` was minted (0 = never).
+    pub fn context_token_at(&self) -> i64 {
+        *self
+            .context_token_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     /// Lease liveness flag (written by the OwnerLoop only).
