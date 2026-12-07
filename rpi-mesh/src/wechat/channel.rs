@@ -32,8 +32,32 @@ pub fn current() -> Option<Arc<Channel>> {
     cell().lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// Make `channel` the process-global `current()` (lib.rs install path). The
+/// unified-plugin merge lost this write for a while: bootstrap passes the
+/// channel directly so inbound traffic and `/wechat` bootstrap worked, but
+/// every handler that resolves `current()` — the media tools, `/wechat`
+/// subcommands — failed with "rpi-wechat not initialized".
+pub fn set_current(channel: &Arc<Channel>) {
+    let mut slot = cell().lock().unwrap_or_else(|p| p.into_inner());
+    slot.replace(Arc::clone(channel));
+}
+
 pub fn clear_current() {
     *cell().lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Remove the channel from the global slot, but ONLY if it wraps the mesh
+/// being retired. Same rule as `mesh::retire_current`: during a `/reload`
+/// the fresh load is already current when the old load's shutdown runs, and
+/// the old shutdown must not retire the NEW load's slot.
+pub fn retire_current(mesh: &Arc<crate::mesh::Mesh>) {
+    let mut slot = cell().lock().unwrap_or_else(|p| p.into_inner());
+    if slot
+        .as_ref()
+        .is_some_and(|channel| std::sync::Arc::ptr_eq(&channel.mesh, mesh))
+    {
+        *slot = None;
+    }
 }
 
 /// Append a line to `logs/wechat.log` (5 MB rotation).

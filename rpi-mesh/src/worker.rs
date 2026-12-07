@@ -418,6 +418,12 @@ pub extern "C" fn finish_shutdown(user_data: *mut std::ffi::c_void) -> i32 {
     // Drop our global slot only if a newer install has not already replaced
     // us (it would have taken the slot with its own load).
     mesh::retire_current(mesh);
+    // Retire the channel slot the same way: only if it still wraps THIS
+    // mesh (a fresh reload's channel must survive the old load's shutdown).
+    // The wechat threads themselves observe the mesh shutdown flag and stop
+    // on their own; the lease expires with its TTL (single writer: the
+    // OwnerLoop — do NOT touch the lease here).
+    crate::wechat::channel::retire_current(mesh);
     // The install-time refcount in `self_raw` keeps this `Arc` alive for the
     // whole process; retire our borrowed one without decrementing it.
     0

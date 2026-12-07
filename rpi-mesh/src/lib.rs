@@ -42,6 +42,10 @@ rpi_plugin_sdk::export_plugin!(|api| {
     let Ok(state) = mesh else { return 0 };
     let mut status = 0;
     let channel = wechat::channel::Channel::new(std::sync::Arc::clone(&state));
+    // Make the channel resolvable from tool/command handlers (`current()`).
+    // bootstrap gets it directly, but handlers registered with the host only
+    // have their callbacks; without this slot they all fail.
+    wechat::channel::set_current(&channel);
 
     if let Err(error) = tools::register(&state, api) {
         mesh::log(&format!("rpi-mesh: tools not registered: {error}"));
