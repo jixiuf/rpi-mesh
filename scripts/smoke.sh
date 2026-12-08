@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test for the rpi-hub plugin against a real `rpi` binary.
+# End-to-end smoke test for the rpi-mesh plugin against a real `rpi` binary.
 #
 # No model is called and no network is used: each instance runs in `--mode rpc`
 # with a dummy key and a dead base URL, which keeps the harness alive and lets
@@ -192,7 +192,7 @@ if ! grep -q "$name_b" "$WORK/b.out"; then
   exit 1
 fi
 
-if grep -qiE "panic|rpi-hub disabled" "$WORK"/a.out "$WORK"/b.out; then
+if grep -qiE "panic|rpi-mesh disabled" "$WORK"/a.out "$WORK"/b.out; then
   echo "FAIL: plugin reported a fatal problem" >&2
   grep -iE "panic|disabled" "$WORK"/a.out "$WORK"/b.out >&2
   exit 1

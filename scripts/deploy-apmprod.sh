@@ -18,7 +18,7 @@ fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REMOTE_HOME="$("${SSH[@]}" 'printf %s "$HOME"')"
-REMOTE_SRC="$REMOTE_HOME/repos/rpi-hub"
+REMOTE_SRC="$REMOTE_HOME/repos/rpi-mesh"
 
 echo "==> syncing rpi-mesh source"
 rsync -az --delete --exclude target --exclude .git --exclude .rpi \

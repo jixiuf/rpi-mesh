@@ -70,7 +70,7 @@ stop_remote() {
 echo "==> syncing source to $HOST:$REMOTE_SRC"
 rsync -az --exclude target --exclude .rpi --exclude .git "$HERE/" "$HOST:$REMOTE_SRC/"
 
-echo "==> building rpi-hub on $HOST"
+echo "==> building rpi-mesh on $HOST"
 "${SSH[@]}" "cd $REMOTE_SRC && cargo build -p rpi-mesh >/dev/null"
 
 WORK="$(mktemp -d)"
