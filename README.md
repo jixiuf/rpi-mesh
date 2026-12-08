@@ -1,4 +1,4 @@
-# rpi-mesh
+# rpi-mesh (an extension for [pi-rust](https://rpi.bigfisharc.cn/) )
 
 rpi 的多实例协同：实例发现、互相发消息/任务委派，以及「哪个实例接微信」的可切换租约。
 
