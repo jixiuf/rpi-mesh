@@ -2,7 +2,7 @@
   "name": "rpi-mesh",
   "description": "rpi 多实例协同：跨机实例发现、互发消息与任务委派、微信接管租约切换。单一插件提供 /instances /use /msg /ask /cmd 等命令与 mesh_* 工具，两台机器经 relay 组网，不依赖 ssh。",
   "descriptionEn": "Multi-instance collaboration for rpi: cross-machine instance discovery, message passing and task delegation, and a switchable WeChat takeover lease. One plugin provides /instances /use /msg /ask /cmd plus mesh_* tools; machines join over a relay with no ssh dependency.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "extension",
   "license": "MIT",
   "targets": ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
