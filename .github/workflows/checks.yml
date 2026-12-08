@@ -57,8 +57,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install rpi host (official installer)
+        # Pin the version to skip the GitHub API "latest" lookup — anonymous
+        # API calls get rate-limited (HTTP 403) intermittently on runners.
+        # Bump manually when the host releases a new version.
         run: |
-          curl -fsSL https://raw.githubusercontent.com/bigfish1913/pi-rust/main/scripts/install.sh | sh
+          curl -fsSL https://raw.githubusercontent.com/bigfish1913/pi-rust/main/scripts/install.sh | sh -s -- --version 1.0.0
           echo "$HOME/.rpi/bin" >> "$GITHUB_PATH"
       - name: Install sqlite3 (smoke dependency)
         if: runner.os == 'Linux'
