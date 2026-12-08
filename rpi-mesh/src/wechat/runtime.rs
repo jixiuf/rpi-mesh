@@ -195,8 +195,10 @@ mod tests {
 
     #[test]
     fn prune_drops_expired_then_oldest_overflow() {
-        let mut state = RuntimeState::default();
-        state.cursor = "c".into();
+        let mut state = RuntimeState {
+            cursor: "c".into(),
+            ..Default::default()
+        };
         let now = SEEN_TTL_MS + 1_000;
         state.seen.insert("fresh".into(), now - 500);
         state.seen.insert("stale".into(), now - SEEN_TTL_MS - 100);
@@ -237,8 +239,10 @@ mod tests {
 
     #[test]
     fn context_token_round_trips_and_respects_freshness() {
-        let mut state = RuntimeState::default();
-        state.cursor = "c".into();
+        let mut state = RuntimeState {
+            cursor: "c".into(),
+            ..Default::default()
+        };
         state.seen.insert("m1".into(), 1);
         // Same fields `record_context_token` writes.
         state.context_token = "tok-1".into();
