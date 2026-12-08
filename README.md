@@ -161,6 +161,8 @@ rpi dev-local -P rpi-mesh      # 只加载本扩展，隔离调试
 /stop <编号|名字>   停止本机实例（微信租约自动交还）
 /help               本帮助
 ```
+将常用命令 置顶到到输入法剪切板中（我用的是 [小企鹅输入法](https://github.com/fcitx5-android/fcitx5-android)）
+![微信手机命令](docs/imgs/wechat-phone.jpg)
 
 ## 交互式组网（免改配置，立即生效）
 
