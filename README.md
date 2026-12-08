@@ -26,6 +26,8 @@ rpi-mesh/
 
 ## 安装
 
+包主页：[rpi.bigfisharc.cn/packages.html?q=rpi-mesh](https://rpi.bigfisharc.cn/packages.html?q=rpi-mesh)
+
 预编译安装（推荐，自动按平台选档并校验 SHA-256；需要 rpi 0.33+）：
 
 ```bash

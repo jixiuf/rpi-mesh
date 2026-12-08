@@ -8,7 +8,7 @@
 EXT_DIR ?= $(HOME)/.rpi/agent/extensions
 DYLIB := librpi_mesh.dylib
 
-.PHONY: install build reinstall clean help
+.PHONY: install build reinstall test ci smoke clean help
 .DEFAULT_GOAL := help
 
 build: ## cargo build --release for the mesh plugin
@@ -30,6 +30,11 @@ reinstall: ## copy the already-built dylib without rebuilding
 
 test: ## run the workspace unit tests
 	cargo test -p rpi-mesh-core -p rpi-mesh --locked --lib
+
+ci: ## run the same checks as the CI 'checks' job (fmt + test + clippy)
+	cargo fmt --check -p rpi-mesh-core -p rpi-mesh
+	cargo test --locked -p rpi-mesh-core -p rpi-mesh
+	cargo clippy --locked -p rpi-mesh-core -p rpi-mesh --all-targets --no-deps -- -D warnings
 
 smoke: ## end-to-end against a real rpi binary (RPI_BIN to override)
 	scripts/smoke.sh $(RPI_BIN)
