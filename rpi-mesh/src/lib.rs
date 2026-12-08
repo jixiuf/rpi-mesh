@@ -12,7 +12,7 @@
 //! - tools: `mesh_instances`, `mesh_send`, `mesh_ask`, `mesh_switch`,
 //!   `send_image_to_wechat`, `send_file_to_wechat`
 //! - commands: `/instances`, `/use`, `/msg`, `/ask`, `/mesh`, `/wechat`,
-//!   `/start`, `/stop`
+//!   `/start`, `/stop`, `/sendimg`, `/sendfile`, `/sendmsg`
 //! - events: presence/busy, ask-reply correlation
 //! - threads: worker (heartbeat/mailbox/prune), owner loop (lease renew),
 //!   bridge (channel IO), watcher (election + takeover)
@@ -21,6 +21,7 @@ mod backends;
 mod commands;
 mod events;
 mod intent;
+mod media_cmd;
 mod mesh;
 mod suggest;
 mod tools;
@@ -61,6 +62,7 @@ rpi_plugin_sdk::export_plugin!(|api| {
         for (name, description, handler) in commands::registry()
             .into_iter()
             .chain(wechat::commands::registry())
+            .chain(media_cmd::registry())
         {
             let rc = register_command(
                 StbStringRef::from_str(name),

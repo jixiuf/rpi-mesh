@@ -68,6 +68,7 @@ rpi dev-local -P rpi-mesh      # 只加载本扩展，隔离调试
 | `mesh_cmd` | 在另一实例上执行管理指令：`status` / `model <id>` / `thinking <级别>` / `name <文本>` / `stop`（中止当前生成）/ `reload` / `spawn <目录>` / `terminate <实例>`。会话类指令（new/fork/switch）不支持远程执行 |
 |  | 对应斜杠命令：`/cmd <实例> <指令>`，TUI 与微信手机端均可；日常用 `mesh_start`/`mesh_stop` 更直接，mesh_cmd 与之等价 |
 | `send_image_to_wechat` / `send_file_to_wechat` | 微信媒体外发（iLink CDN 加密上传） |
+|  | 对应斜杠命令：`/sendimg <路径>`、`/sendfile <路径>`；上传在后台线程执行，结果以会话通知回报 |
 
 ## 斜杠命令
 
@@ -87,6 +88,9 @@ rpi dev-local -P rpi-mesh      # 只加载本扩展，隔离调试
                             （会话类指令不支持跨机）
 /mesh relay|client|local|token|status（跨机组网与管理）
 /wechat login|start|stop|status
+/sendimg <图片路径>          发送本地图片到微信（JPG/PNG）
+/sendfile <文件路径>         发送本地文件到微信
+/sendmsg <文本>              发送文本到微信（上限 20000 字符）
 ```
 
 `/msg` `/ask` `/use` `/stop` `/start` `/cmd` 都注册了参数建议（宿主 `register_argument_suggester`）。

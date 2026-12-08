@@ -36,6 +36,69 @@ fn media_type_of(is_image: bool) -> i64 {
     }
 }
 
+/// Shared outbound path validation (tool + `/sendimg` `/sendfile`): reject
+/// shell-hostile characters, expand a leading `~`, resolve cwd-relative
+/// paths, require existence.
+pub(crate) fn resolve_media_path(
+    mesh: &crate::wechat::channel::Channel,
+    path_text: &str,
+) -> Result<PathBuf, String> {
+    let path_text = path_text.trim();
+    validate_path_text(path_text)?;
+    let expanded = expand_home(path_text);
+    let resolved = if std::path::Path::new(&expanded).is_absolute() {
+        PathBuf::from(&expanded)
+    } else {
+        mesh.cwd().join(&expanded)
+    };
+    if !resolved.exists() {
+        return Err(format!("file not found: {}", resolved.display()));
+    }
+    Ok(resolved)
+}
+
+/// Expand a leading `~` (no shell involved on this path). Mirrors
+/// `instance_start::expand_home`; falls back to the raw text when HOME is
+/// unset (the subsequent existence check reports the unexpanded path).
+fn expand_home(path_text: &str) -> String {
+    let home = || {
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+            .or_else(|| {
+                std::env::var("USERPROFILE")
+                    .ok()
+                    .filter(|h| !h.trim().is_empty())
+            })
+    };
+    if path_text == "~" {
+        return home().unwrap_or_else(|| path_text.to_string());
+    }
+    if let Some(rest) = path_text.strip_prefix("~/") {
+        if let Some(home) = home() {
+            return format!("{home}/{rest}");
+        }
+    }
+    path_text.to_string()
+}
+
+/// The pure half of [`resolve_media_path`]: empty check + shell-hostile
+/// character rejection. Split out so the rules are unit-testable without a
+/// live channel.
+fn validate_path_text(path_text: &str) -> Result<(), String> {
+    let path_text = path_text.trim();
+    if path_text.is_empty() {
+        return Err("missing path".into());
+    }
+    if path_text
+        .chars()
+        .any(|c| matches!(c, ';' | '|' | '`' | '$' | '<' | '>' | '*' | '?' | '\\'))
+    {
+        return Err(format!("unsafe path: {path_text}"));
+    }
+    Ok(())
+}
+
 fn parse_and_validate(
     params: &str,
     mesh: &crate::wechat::channel::Channel,
@@ -45,27 +108,11 @@ fn parse_and_validate(
     let path_text = value
         .get("path")
         .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
         .ok_or("missing path")?;
-    if path_text
-        .chars()
-        .any(|c| matches!(c, ';' | '|' | '`' | '$' | '<' | '>' | '*' | '?' | '\\'))
-    {
-        return Err(format!("unsafe path: {path_text}"));
-    }
-    let resolved = if std::path::Path::new(path_text).is_absolute() {
-        PathBuf::from(path_text)
-    } else {
-        mesh.cwd().join(path_text)
-    };
-    if !resolved.exists() {
-        return Err(format!("file not found: {}", resolved.display()));
-    }
-    Ok(resolved)
+    resolve_media_path(mesh, path_text)
 }
 
-async fn send_media(
+pub(crate) async fn send_media(
     mesh: &std::sync::Arc<crate::wechat::channel::Channel>,
     client: &IlinkClient,
     user_id: &str,
@@ -385,4 +432,35 @@ pub fn register(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_home_covers_tilde_forms() {
+        std::env::set_var("HOME", "/Users/test");
+        assert_eq!(expand_home("~"), "/Users/test");
+        assert_eq!(
+            expand_home("~/Downloads/252.png"),
+            "/Users/test/Downloads/252.png"
+        );
+        assert_eq!(expand_home("/abs/x.png"), "/abs/x.png");
+        assert_eq!(expand_home("rel/x.png"), "rel/x.png");
+        std::env::remove_var("HOME");
+    }
+
+    #[test]
+    fn validate_path_text_rejects_shell_hostile_characters() {
+        assert!(validate_path_text("").is_err());
+        assert!(validate_path_text("   ").is_err());
+        assert!(validate_path_text("/tmp/a;b.png").is_err());
+        assert!(validate_path_text("/tmp/$(whoami).txt").is_err());
+        assert!(validate_path_text("/tmp/`id`).png").is_err());
+        assert!(validate_path_text("/tmp/*.png").is_err());
+        assert!(validate_path_text("/tmp/back\\slash.png").is_err());
+        // Spaces and CJK are fine.
+        assert!(validate_path_text("/tmp/我的 图片.png").is_ok());
+    }
 }
