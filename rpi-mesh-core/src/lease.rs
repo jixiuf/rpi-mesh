@@ -184,6 +184,16 @@ impl LeaseAdmin {
         target: &InstanceView,
         now: i64,
     ) -> Result<i64, String> {
+        // A role that cannot hold channels (ephemeral workers) is refused
+        // before the capability check: the lease would expire with the
+        // process's turn and the channel would drop mid-conversation.
+        if !crate::roles::Role::parse(&target.role).may_hold_channel() {
+            return Err(format!(
+                "{} 是临时会话进程，不能持有 {} 通道；请选择一个交互实例",
+                target.label(),
+                capability
+            ));
+        }
         // The target must actually be able to serve the channel: presence
         // rows carry a per-instance `channels` capability map (e.g.
         // wechat credentials present). Without this check /use could hand

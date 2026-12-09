@@ -22,6 +22,13 @@ const CONTEXT: Duration = Duration::from_secs(15);
 const PRUNE: Duration = Duration::from_secs(60);
 
 pub fn run(mesh: Arc<Mesh>) {
+    // An ACP host owns no agent lane: nothing to register, no mailbox to
+    // drain, nothing to heartbeat. Its mesh stays a quiet outbound bridge;
+    // its SESSION children run the full worker below.
+    if mesh.acp_host() {
+        mesh::log("acp host: mesh silent (outbound bridge only)");
+        return;
+    }
     if let Err(error) = register(&mesh) {
         mesh.record_error(format!("cannot register instance: {error}"));
         return;

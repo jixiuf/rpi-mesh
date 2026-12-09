@@ -39,8 +39,14 @@ pub fn render_instances(
             if instance.node_id == viewer.viewer_node_id {
                 marks.push("当前");
             }
-            if instance.role == "subagent" {
-                marks.push("subagent");
+            match crate::roles::Role::parse(&instance.role) {
+                // A session row is an editor-adapter conversation (emagent,
+                // Zed…): mark it so users know a message will land there.
+                crate::roles::Role::Session => marks.push("会话"),
+                // Workers are filtered out upstream (`instances()`); a
+                // direct `render_instances` call with one still shows a mark.
+                crate::roles::Role::Worker => marks.push("worker"),
+                crate::roles::Role::Normal => {}
             }
             if viewer
                 .wechat_holder_node
@@ -169,6 +175,19 @@ mod tests {
 
         let empty = render_instances_text(&[], &viewer, 0, None);
         assert_eq!(empty, "没有登记的实例");
+    }
+
+    #[test]
+    fn session_rows_are_marked() {
+        let mut session = view("emagent", "node-a", "/a", false);
+        session.role = "session".into();
+        let viewer = RenderContext {
+            viewer_node_id: "node-b",
+            wechat_holder_node: None,
+            remote: false,
+        };
+        let rows = render_instances(&[session], &viewer);
+        assert!(rows[0].line.contains("（会话）"));
     }
 
     #[test]

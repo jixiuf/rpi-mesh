@@ -88,11 +88,15 @@ pub fn parse(text: &str) -> Option<WxCommand> {
 }
 
 /// `/instances` text: numbered rows (viewer = this instance) + lease footer.
+/// Same listed universe as the TUI (role-filtered) so both sides agree.
 pub fn instances_text(mesh: &Arc<Channel>, now: i64) -> Result<String, String> {
-    let instances = mesh
+    let instances: Vec<rpi_mesh_core::store::InstanceView> = mesh
         .store()
         .list_instances_alive(now, crate::wechat::channel::ALIVE_MS)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|i| rpi_mesh_core::roles::Role::parse(&i.role).listed())
+        .collect();
     let holder = mesh
         .lease_owner
         .holder("wechat")
@@ -125,10 +129,13 @@ const STATUS_REPLY_WAIT_MS: u64 = 5_000;
 /// what it just handed the channel to.
 pub fn use_command(mesh: &Arc<Channel>, arg: &str) -> Result<String, String> {
     let now = rpi_mesh_core::now_ms();
-    let instances = mesh
+    let instances: Vec<rpi_mesh_core::store::InstanceView> = mesh
         .store()
         .list_instances_alive(now, crate::wechat::channel::ALIVE_MS)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|i| rpi_mesh_core::roles::Role::parse(&i.role).listed())
+        .collect();
     if instances.is_empty() {
         return Err("没有登记的实例".to_string());
     }

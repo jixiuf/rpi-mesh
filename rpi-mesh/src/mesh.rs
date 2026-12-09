@@ -19,6 +19,7 @@ use rpi_mesh_core::names;
 use rpi_mesh_core::now_ms;
 use rpi_mesh_core::paths;
 use rpi_mesh_core::protocol::{EnvelopeKind, MAX_TEXT_BYTES};
+use rpi_mesh_core::roles::{self, Role};
 use rpi_mesh_core::store::{InstanceRecord, InstanceView};
 use rpi_plugin_sdk::callbacks::OwnedString;
 use rpi_plugin_sdk::{PluginApi, RuntimeActionFn, RuntimeActionId, StbString, StbStringRef};
@@ -86,6 +87,15 @@ impl Shutdown {
 pub struct Mesh {
     pub dir: PathBuf,
     pub config: MeshConfig,
+    /// How this process participates in the mesh ([`roles`]). Detected once
+    /// at install from the rpi argv contract; drives listing, routing and
+    /// channel eligibility. ACP hosts are a special case ([`Self::acp_host`]):
+    /// they keep the bridge for outbound sends but never register.
+    pub role: Role,
+    /// Whether this process is an ACP host (`rpi --acp`): a stdio protocol
+    /// bridge owning no agent lane. Detected once at install, next to the
+    /// role; an ACP host never registers and never runs the mailbox.
+    pub acp_host: bool,
     /// The switchable store proxy: mode switches reroute the inner
     /// implementation without touching this Arc (see Backends).
     pub store: Arc<rpi_mesh_core::store::SwitchableStore>,
@@ -223,6 +233,8 @@ impl Mesh {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let pid = std::process::id();
         let name = config.resolved_name(&cwd);
+        let role = roles::detect();
+        let acp_host = std::env::args().any(|arg| arg == "--acp");
 
         Ok(Self {
             dir,
@@ -231,6 +243,8 @@ impl Mesh {
             lease_observer,
             backend: Mutex::new(Some(backends)),
             host: host.clone(),
+            role,
+            acp_host,
             node_id: names::node_id(&host, &cwd, pid),
             epoch: uuid::Uuid::new_v4().to_string(),
             pid,
@@ -278,6 +292,13 @@ impl Mesh {
     /// failed provider — must still have announced itself, and tests should not
     /// depend on the worker winning a scheduling race.
     pub fn register_presence(&self) -> Result<(), String> {
+        // An ACP host owns no agent lane — it is a stdio protocol bridge whose
+        // sessions live in child processes. It can never answer a message, so
+        // it never joins the presence table (outbound `mesh_send` etc. keep
+        // working through the runtime-action bridge below).
+        if self.acp_host() {
+            return Ok(());
+        }
         if self.registered() {
             return Ok(());
         }
@@ -317,6 +338,15 @@ impl Mesh {
 
     pub fn label(&self) -> String {
         format!("{}@{}", self.name(), self.host)
+    }
+
+    /// Whether this process is an ACP host: a stdio protocol bridge (`rpi
+    /// --acp`) that owns no agent lane. Such a process never registers
+    /// presence and never runs the mailbox — the mesh stays silent except
+    /// for outbound sends. Session children spawned by the adapter (`--mode
+    /// rpc --session-id`) are regular session participants, not hosts.
+    pub fn acp_host(&self) -> bool {
+        self.acp_host
     }
 
     pub fn bridge_ptr(&self) -> *mut c_void {
@@ -501,20 +531,45 @@ impl Mesh {
         }
     }
 
+    /// Live instances, filtered to the roles the user can act on (see
+    /// [`roles::Role::listed`]). The single universe behind `/instances`,
+    /// selectors, `/use`, `/start` and `/stop`.
     pub fn instances(&self, now: i64) -> Result<Vec<InstanceView>, String> {
-        self.store
+        let all = self
+            .store
             .list_instances_alive(now, ALIVE_MS)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(all
+            .into_iter()
+            .filter(|i| roles::Role::parse(&i.role).listed())
+            .collect())
     }
 
     /// Resolve a target by node-id prefix, exact name, base name, or unique prefix.
+    ///
+    /// Name, label and row-number forms only match LISTED instances (the same
+    /// universe `/instances` shows — see [`roles::Role::listed`]); a hidden
+    /// worker is reachable only by its full node id, so a stale name can
+    /// never silently route into an ephemeral process.
     pub fn resolve_target(&self, query: &str) -> Result<InstanceView, String> {
         let query = query.trim();
         if query.is_empty() {
             return Err("target is empty".into());
         }
-        let instances = self.instances(now_ms())?;
-        if instances.is_empty() {
+        // The raw live set: node-id lookups must reach roles that listing
+        // hides (workers); `listed` below is the /instances universe.
+        let all = self
+            .store
+            .list_instances_alive(now_ms(), ALIVE_MS)
+            .map_err(|e| e.to_string())?;
+        if all.is_empty() {
+            return Err("no other rpi instance is running".into());
+        }
+        let listed: Vec<&InstanceView> = all
+            .iter()
+            .filter(|i| roles::Role::parse(&i.role).listed())
+            .collect();
+        if listed.is_empty() {
             return Err("no other rpi instance is running".into());
         }
         // Number: the row number shown by /instances (same list order).
@@ -522,39 +577,45 @@ impl Mesh {
             if number == 0 {
                 return Err("编号从 1 开始（见 /instances）".into());
             }
-            return instances.get(number - 1).cloned().ok_or_else(|| {
-                format!(
-                    "没有编号为 {number} 的实例；当前列表见 /instances（共 {} 行）",
-                    instances.len()
-                )
-            });
+            return listed
+                .get(number - 1)
+                .map(|view| (*view).clone())
+                .ok_or_else(|| {
+                    format!(
+                        "没有编号为 {number} 的实例；当前列表见 /instances（共 {} 行）",
+                        listed.len()
+                    )
+                });
         }
-        let by_id: Vec<&InstanceView> = instances
+        // Node-id prefix reaches ANY live role, listed or not — the escape
+        // hatch for tooling that holds an exact id.
+        let by_id: Vec<&InstanceView> = all
             .iter()
             .filter(|i| i.node_id.starts_with(query))
             .collect();
         if by_id.len() == 1 {
             return Ok(by_id[0].clone());
         }
-        let labels: Vec<String> = instances
+        let labels: Vec<String> = listed
             .iter()
             .map(|i| format!("{}@{}", i.name, i.host))
             .collect();
         // Try the full `name@host` label first.
         if let Some(index) = labels.iter().position(|l| l == query) {
-            return Ok(instances[index].clone());
+            return Ok(listed[index].clone());
         }
-        let names: Vec<&str> = instances.iter().map(|i| i.name.as_str()).collect();
+        let names: Vec<&str> = listed.iter().map(|i| i.name.as_str()).collect();
         match names::resolve(query, names.iter().copied()) {
-            Ok(Some(index)) => Ok(instances[index].clone()),
+            Ok(Some(index)) => Ok(listed[index].clone()),
             Ok(None) | Err(_) => {
                 // Fallback: the query may come from a Tab completion frame
                 // captured before the target restarted (its name gained a
                 // -<pid> suffix). Match on the base name (suffix stripped),
                 // requiring a unique hit.
                 let query_base = names::base_name(query);
-                let base_matches: Vec<&InstanceView> = instances
+                let base_matches: Vec<&InstanceView> = listed
                     .iter()
+                    .copied()
                     .filter(|i| names::base_name(&i.name) == query_base)
                     .collect();
                 match base_matches.len() {
@@ -623,7 +684,7 @@ impl Mesh {
             host: self.host.clone(),
             pid: self.pid,
             cwd: snapshot.cwd.unwrap_or_default(),
-            role: "normal".to_string(),
+            role: self.role.as_str().to_string(),
             channels,
             epoch: self.epoch.clone(),
             session_id: snapshot.session_id,

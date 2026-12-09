@@ -70,6 +70,12 @@ pub fn bootstrap(mesh: &Arc<Channel>) {
     if crate::wechat::state::is_disabled(dir) {
         return;
     }
+    // An ACP host cannot poll the channel (no mailbox, no lane, no user
+    // watching anything here): skip credentials sync, capability publish,
+    // bridge and watcher entirely. Its session children bootstrap normally.
+    if mesh.mesh.acp_host() {
+        return;
+    }
     // Credential sync: a fresh instance pulls the bound credentials from the
     // shared store (published by whichever instance logged in), so ANY mesh
     // instance can serve wechat without re-scanning a QR on that machine.

@@ -252,6 +252,9 @@ extern "C" fn cmd_stop(raw: StbStringRef, out: *mut StbString, _ud: *mut c_void)
         let instances = mesh.instances(now_ms())?;
         let target = resolve_target_by_list(&instances, query, mesh.node_id.as_str())?;
         if target.host != mesh.host {
+            // The executor drains the forwarded cmd envelope, so it must be
+            // a listed (routable) instance on that machine — never the
+            // target's own row unless nothing else can serve there.
             let executor = instances
                 .iter()
                 .find(|i| i.host == target.host && i.node_id != target.node_id)

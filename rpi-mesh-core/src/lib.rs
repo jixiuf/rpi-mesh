@@ -10,6 +10,7 @@
 //! - [`config`]  — `~/.rpi/agent/pi-mesh/config.json` (env overrides)
 //! - [`paths`]   — where state lives, with permissions
 //! - [`names`]   — instance identity/naming rules
+//! - [`roles`]   — process roles: who is listed, routable, channel-capable
 //! - [`protocol`]— envelopes and command intents (the wire format)
 //! - [`store`]   — the SQLite store: instances, leases, mailbox
 
@@ -22,6 +23,7 @@ pub mod names;
 pub mod paths;
 pub mod protocol;
 pub mod render;
+pub mod roles;
 pub mod secret;
 pub mod status;
 pub mod store;
