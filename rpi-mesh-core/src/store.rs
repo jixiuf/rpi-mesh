@@ -108,7 +108,8 @@ pub struct InstanceRecord {
     pub host: String,
     pub pid: u32,
     pub cwd: String,
-    /// `normal` or `subagent`.
+    /// Process role (see `core::roles`): `normal` / `session` / `worker`.
+    /// Unknown strings (older builds wrote only `normal`) parse as Normal.
     pub role: String,
     /// Capabilities this instance can serve, e.g. `{"wechat":{"userId":"…"}}`.
     /// Published on every heartbeat so `/use` can verify the target BEFORE

@@ -90,13 +90,7 @@ pub fn parse(text: &str) -> Option<WxCommand> {
 /// `/instances` text: numbered rows (viewer = this instance) + lease footer.
 /// Same listed universe as the TUI (role-filtered) so both sides agree.
 pub fn instances_text(mesh: &Arc<Channel>, now: i64) -> Result<String, String> {
-    let instances: Vec<rpi_mesh_core::store::InstanceView> = mesh
-        .store()
-        .list_instances_alive(now, crate::wechat::channel::ALIVE_MS)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|i| rpi_mesh_core::roles::Role::parse(&i.role).listed())
-        .collect();
+    let instances = listed_instances(mesh, now)?;
     let holder = mesh
         .lease_owner
         .holder("wechat")
@@ -120,6 +114,24 @@ pub fn instances_text(mesh: &Arc<Channel>, now: i64) -> Result<String, String> {
 /// Wait bound for the target's `/status` reply after a cross-instance hand-off.
 const STATUS_REPLY_WAIT_MS: u64 = 5_000;
 
+/// The listed universe: live presence rows filtered to roles the user can
+/// act on (see `roles::Role::listed`). The SINGLE list behind the phone's
+/// `/instances` text, `/use`, `/start <N>` and `/stop <N>` — every row
+/// number shown or accepted anchors to this exact order, so a number can
+/// never silently land on a hidden worker row.
+fn listed_instances(
+    mesh: &Arc<Channel>,
+    now: i64,
+) -> Result<Vec<rpi_mesh_core::store::InstanceView>, String> {
+    Ok(mesh
+        .store()
+        .list_instances_alive(now, crate::mesh::ALIVE_MS)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|i| rpi_mesh_core::roles::Role::parse(&i.role).listed())
+        .collect())
+}
+
 /// `/use <arg>`: resolve by NUMBER (anchored to `instances_text` order) or by
 /// name/label/prefix (same semantics as the TUI's resolve_target), then
 /// assign through `LeaseAdmin`. Returns the confirmation text followed by the
@@ -129,13 +141,7 @@ const STATUS_REPLY_WAIT_MS: u64 = 5_000;
 /// what it just handed the channel to.
 pub fn use_command(mesh: &Arc<Channel>, arg: &str) -> Result<String, String> {
     let now = rpi_mesh_core::now_ms();
-    let instances: Vec<rpi_mesh_core::store::InstanceView> = mesh
-        .store()
-        .list_instances_alive(now, crate::wechat::channel::ALIVE_MS)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|i| rpi_mesh_core::roles::Role::parse(&i.role).listed())
-        .collect();
+    let instances = listed_instances(mesh, now)?;
     if instances.is_empty() {
         return Err("没有登记的实例".to_string());
     }
@@ -378,11 +384,9 @@ pub fn execute(mesh: &Arc<Channel>, command: WxCommand) -> Result<String, String
             if let Some(text) = cwd.as_deref() {
                 if let Ok(number) = text.trim().parse::<usize>() {
                     let now = rpi_mesh_core::now_ms();
-                    let instances = mesh
-                        .mesh
-                        .store
-                        .list_instances_alive(now, crate::mesh::ALIVE_MS)
-                        .map_err(|e| e.to_string())?;
+                    // Same listed universe as /instances: a bare number must
+                    // hit the row the phone just showed, never a worker.
+                    let instances = listed_instances(mesh, now)?;
                     let target = instances
                         .get(number.wrapping_sub(1))
                         .ok_or_else(|| format!("没有编号为 {number} 的实例"))
@@ -422,12 +426,10 @@ pub fn execute(mesh: &Arc<Channel>, command: WxCommand) -> Result<String, String
         }
         WxCommand::Stop(query) => {
             // Auto-routing (same as the TUI /stop): same machine → local
-            // stop; remote → forward to a live instance on that machine.            let now = rpi_mesh_core::now_ms();
-            let instances = mesh
-                .mesh
-                .store
-                .list_instances_alive(now, crate::mesh::ALIVE_MS)
-                .map_err(|e| e.to_string())?;
+            // stop; remote → forward to a live instance on that machine.
+            let now = rpi_mesh_core::now_ms();
+            // Same listed universe as /instances (see /start above).
+            let instances = listed_instances(mesh, now)?;
             let target =
                 crate::commands::resolve_target_by_list(&instances, &query, mesh.node_id())
                     .map_err(|e| e.to_string())?;

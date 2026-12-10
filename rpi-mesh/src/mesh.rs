@@ -345,6 +345,13 @@ impl Mesh {
     /// presence and never runs the mailbox — the mesh stays silent except
     /// for outbound sends. Session children spawned by the adapter (`--mode
     /// rpc --session-id`) are regular session participants, not hosts.
+    ///
+    /// NOTE: today's `rpi` host has no `--acp` flag — its ACP shape is an
+    /// extension declaring `ownsStdio` (and that extension process still has
+    /// a lane). This detection is for the upstream `packages/rpi-acp`
+    /// adapter, which launches `rpi --acp` (unknown long flags land in the
+    /// host's `unknown_flags`, so the run still starts). Until that adapter
+    /// ships, this is dormant, harmlessly false.
     pub fn acp_host(&self) -> bool {
         self.acp_host
     }
@@ -556,77 +563,11 @@ impl Mesh {
         if query.is_empty() {
             return Err("target is empty".into());
         }
-        // The raw live set: node-id lookups must reach roles that listing
-        // hides (workers); `listed` below is the /instances universe.
         let all = self
             .store
             .list_instances_alive(now_ms(), ALIVE_MS)
             .map_err(|e| e.to_string())?;
-        if all.is_empty() {
-            return Err("no other rpi instance is running".into());
-        }
-        let listed: Vec<&InstanceView> = all
-            .iter()
-            .filter(|i| roles::Role::parse(&i.role).listed())
-            .collect();
-        if listed.is_empty() {
-            return Err("no other rpi instance is running".into());
-        }
-        // Number: the row number shown by /instances (same list order).
-        if let Ok(number) = query.parse::<usize>() {
-            if number == 0 {
-                return Err("编号从 1 开始（见 /instances）".into());
-            }
-            return listed
-                .get(number - 1)
-                .map(|view| (*view).clone())
-                .ok_or_else(|| {
-                    format!(
-                        "没有编号为 {number} 的实例；当前列表见 /instances（共 {} 行）",
-                        listed.len()
-                    )
-                });
-        }
-        // Node-id prefix reaches ANY live role, listed or not — the escape
-        // hatch for tooling that holds an exact id.
-        let by_id: Vec<&InstanceView> = all
-            .iter()
-            .filter(|i| i.node_id.starts_with(query))
-            .collect();
-        if by_id.len() == 1 {
-            return Ok(by_id[0].clone());
-        }
-        let labels: Vec<String> = listed
-            .iter()
-            .map(|i| format!("{}@{}", i.name, i.host))
-            .collect();
-        // Try the full `name@host` label first.
-        if let Some(index) = labels.iter().position(|l| l == query) {
-            return Ok(listed[index].clone());
-        }
-        let names: Vec<&str> = listed.iter().map(|i| i.name.as_str()).collect();
-        match names::resolve(query, names.iter().copied()) {
-            Ok(Some(index)) => Ok(listed[index].clone()),
-            Ok(None) | Err(_) => {
-                // Fallback: the query may come from a Tab completion frame
-                // captured before the target restarted (its name gained a
-                // -<pid> suffix). Match on the base name (suffix stripped),
-                // requiring a unique hit.
-                let query_base = names::base_name(query);
-                let base_matches: Vec<&InstanceView> = listed
-                    .iter()
-                    .copied()
-                    .filter(|i| names::base_name(&i.name) == query_base)
-                    .collect();
-                match base_matches.len() {
-                    1 => Ok(base_matches[0].clone()),
-                    _ => Err(format!(
-                        "no instance matches {query:?}; running: {}",
-                        labels.join(", ")
-                    )),
-                }
-            }
-        }
+        resolve_from_live_set(&all, query)
     }
 
     /// Move the wechat lease to `target` — shared by `/use` and the selector.
@@ -872,6 +813,78 @@ impl Mesh {
     }
 }
 
+/// Resolve a query against the raw live set (store order). Split out of
+/// [`Mesh::resolve_target`] for tests: the split-universe contract lives
+/// here — row numbers, names and labels anchor to the LISTED rows (what
+/// `/instances` shows) while a node-id prefix still reaches hidden workers.
+fn resolve_from_live_set(all: &[InstanceView], query: &str) -> Result<InstanceView, String> {
+    if all.is_empty() {
+        return Err("no other rpi instance is running".into());
+    }
+    let listed: Vec<&InstanceView> = all
+        .iter()
+        .filter(|i| roles::Role::parse(&i.role).listed())
+        .collect();
+    if listed.is_empty() {
+        return Err("no other rpi instance is running".into());
+    }
+    // Number: the row number shown by /instances (same list order).
+    if let Ok(number) = query.parse::<usize>() {
+        if number == 0 {
+            return Err("编号从 1 开始（见 /instances）".into());
+        }
+        return listed
+            .get(number - 1)
+            .map(|view| (*view).clone())
+            .ok_or_else(|| {
+                format!(
+                    "没有编号为 {number} 的实例；当前列表见 /instances（共 {} 行）",
+                    listed.len()
+                )
+            });
+    }
+    // Node-id prefix reaches ANY live role, listed or not — the escape
+    // hatch for tooling that holds an exact id.
+    let by_id: Vec<&InstanceView> = all
+        .iter()
+        .filter(|i| i.node_id.starts_with(query))
+        .collect();
+    if by_id.len() == 1 {
+        return Ok(by_id[0].clone());
+    }
+    let labels: Vec<String> = listed
+        .iter()
+        .map(|i| format!("{}@{}", i.name, i.host))
+        .collect();
+    // Try the full `name@host` label first.
+    if let Some(index) = labels.iter().position(|l| l == query) {
+        return Ok(listed[index].clone());
+    }
+    let names: Vec<&str> = listed.iter().map(|i| i.name.as_str()).collect();
+    match names::resolve(query, names.iter().copied()) {
+        Ok(Some(index)) => Ok(listed[index].clone()),
+        Ok(None) | Err(_) => {
+            // Fallback: the query may come from a Tab completion frame
+            // captured before the target restarted (its name gained a
+            // -<pid> suffix). Match on the base name (suffix stripped),
+            // requiring a unique hit.
+            let query_base = names::base_name(query);
+            let base_matches: Vec<&InstanceView> = listed
+                .iter()
+                .copied()
+                .filter(|i| names::base_name(&i.name) == query_base)
+                .collect();
+            match base_matches.len() {
+                1 => Ok(base_matches[0].clone()),
+                _ => Err(format!(
+                    "no instance matches {query:?}; running: {}",
+                    labels.join(", ")
+                )),
+            }
+        }
+    }
+}
+
 /// Append a line to `logs/mesh.log` (5 MB rotation) and, when `RPI_MESH_DEBUG=1`,
 /// to stderr.
 pub fn log(message: &str) {
@@ -925,4 +938,105 @@ pub fn detect_host() -> String {
         }
     }
     "localhost".to_string()
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    fn view(name: &str, node: &str, role: &str) -> InstanceView {
+        InstanceView {
+            node_id: node.into(),
+            name: name.into(),
+            host: "h1".into(),
+            pid: 1,
+            cwd: "/a".into(),
+            channels: serde_json::json!({}),
+            role: role.into(),
+            session_id: None,
+            title: None,
+            model: None,
+            busy: false,
+            started_at: 0,
+            last_seen: 0,
+        }
+    }
+
+    #[test]
+    fn numbers_anchor_to_listed_rows_only() {
+        // Store order: normal, worker, normal — the worker is invisible in
+        // /instances, so row 2 is beta, not the worker.
+        let all = vec![
+            view("alpha", "node-a", "normal"),
+            view("wrk", "node-w", "worker"),
+            view("beta", "node-b", "normal"),
+        ];
+        assert_eq!(
+            resolve_from_live_set(&all, "2").unwrap().name,
+            "beta",
+            "row numbers must skip hidden workers"
+        );
+        assert!(resolve_from_live_set(&all, "3").is_err());
+        assert!(resolve_from_live_set(&all, "0").is_err());
+    }
+
+    #[test]
+    fn names_and_labels_never_hit_a_worker() {
+        let all = vec![view("wrk", "node-w", "worker")];
+        // Name / label / prefix forms are listed-universe only.
+        assert!(resolve_from_live_set(&all, "wrk").is_err());
+        assert!(resolve_from_live_set(&all, "wrk@h1").is_err());
+        assert!(resolve_from_live_set(&all, "w").is_err());
+    }
+
+    #[test]
+    fn node_id_prefix_reaches_hidden_workers() {
+        let all = vec![
+            view("alpha", "node-a", "normal"),
+            view("wrk", "node-w", "worker"),
+        ];
+        assert_eq!(
+            resolve_from_live_set(&all, "node-w").unwrap().name,
+            "wrk",
+            "the exact node id is the escape hatch to any live role"
+        );
+        // Ambiguous id prefix across roles errors instead of guessing.
+        let dup = vec![
+            view("alpha", "node-1", "normal"),
+            view("wrk", "node-2", "worker"),
+        ];
+        assert!(resolve_from_live_set(&dup, "node-").is_err());
+    }
+
+    #[test]
+    fn all_worker_rows_mean_no_target() {
+        let all = vec![view("wrk", "node-w", "worker")];
+        assert_eq!(
+            resolve_from_live_set(&all, "node-w"),
+            Err("no other rpi instance is running".to_string()),
+            "a hidden-only mesh is unusable, same as an empty one"
+        );
+    }
+
+    #[test]
+    fn unknown_role_strings_are_legacy_normal() {
+        let all = vec![view("old", "node-o", "subagent")];
+        assert_eq!(resolve_from_live_set(&all, "1").unwrap().name, "old");
+        assert_eq!(resolve_from_live_set(&all, "old").unwrap().name, "old");
+    }
+
+    #[test]
+    fn base_name_fallback_skips_workers() {
+        // alpha-42 is a listed instance; wrk-7 is a hidden one sharing the
+        // base name pattern (a Tab frame captured before a restart).
+        let all = vec![
+            view("alpha-42", "node-a", "normal"),
+            view("wrk-7", "node-w", "worker"),
+        ];
+        assert_eq!(
+            resolve_from_live_set(&all, "alpha").unwrap().name,
+            "alpha-42"
+        );
+        assert!(resolve_from_live_set(&all, "wrk").is_err());
+    }
 }

@@ -78,9 +78,10 @@ impl Role {
 
 /// Detect this process's role from the rpi argv contract.
 ///
-/// Matches on the process's own arguments (`std::env::args`): a `--mode rpc`
-/// run pinned to one persistent session is a [`Role::Session`]; any other
-/// `--mode rpc` child is an ephemeral [`Role::Worker`]; everything else is
+/// Matches on the process's own arguments (`std::env::args`): a one-shot
+/// `--print` run is an ephemeral [`Role::Worker`]; a `--mode rpc` run pinned
+/// to one persistent session is a [`Role::Session`]; any other `--mode rpc`
+/// child is an ephemeral [`Role::Worker`]; everything else is
 /// [`Role::Normal`].
 pub fn detect() -> Role {
     if let Some(role) = override_role() {
@@ -97,6 +98,12 @@ fn from_argv(argv: &[String]) -> Role {
             .find(|(flag, _)| flag.as_str() == name)
             .map(|(_, value)| value.as_str())
     };
+    // A one-shot `--print` run dies with its answer: nothing persists, nobody
+    // watches a transcript, so it must never be listed or hold a channel
+    // (known spawner: pi's subagent forks, `--mode json --print --no-session`).
+    if argv.iter().any(|f| f == "--print" || f == "-p") {
+        return Role::Worker;
+    }
     // An rpc child is only ephemeral when it SAID so: `--no-session` is the
     // spawner's explicit "this lane dies with the turn" declaration
     // (subagent forks). Script-driven rpc instances (smoke, RPC transports)
@@ -149,6 +156,24 @@ mod tests {
             Role::Normal
         );
         assert_eq!(from_argv(&argv(&["rpi", "--acp"])), Role::Normal);
+    }
+
+    #[test]
+    fn one_shot_print_is_worker() {
+        // pi's subagent fork shape: dies with its answer, nobody watches it.
+        assert_eq!(
+            from_argv(&argv(&[
+                "rpi",
+                "--mode",
+                "json",
+                "--print",
+                "--no-session",
+                "hi"
+            ])),
+            Role::Worker
+        );
+        // Short form, no mode flag: still a one-shot.
+        assert_eq!(from_argv(&argv(&["rpi", "-p", "hi"])), Role::Worker);
     }
 
     #[test]

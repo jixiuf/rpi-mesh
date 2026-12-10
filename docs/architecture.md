@@ -62,6 +62,27 @@ kv(key PK, value)
 - `payload` 存整个信封 JSON（加密）：新增 kind 不需要迁移表结构。
 - WAL + `busy_timeout=3000` + `BEGIN IMMEDIATE`（读-改-写）处理多进程并发。
 
+### 进程角色（instances.role）
+
+角色由进程自身 argv 在 `Mesh::new` 时检测一次（`rpi-mesh-core::roles`），写进 presence 行，
+决定列表可见性、路由与通道资格。检测优先级：`RPI_MESH_ROLE` 环境变量 > argv 规则。
+
+| role | argv 形态 | 列表可见 | 可持通道 | 说明 |
+|------|----------|---------|---------|------|
+| `normal` | 其它一切（含 `--mode rpc` 无 session 标记的脚本驱动实例） | 是 | 是 | 完整参与者；未知旧值也按此处理 |
+| `session` | `--mode rpc --session-id <uuid>` | 是 | 是 | 编辑器适配器的固定会话（emagent、Zed…），用户正看着它的对话 |
+| `worker` | `--mode rpc --no-session` 或 `--print` / `-p` | 否 | 否 | 临时子进程（subagent fork、一次性 RPC），只随轮次存在 |
+
+- 列表/选择器/编号（`/instances`、`resolve_target`、手机端 `/instances` `/use` `/start N`
+  `/stop N`）共用同一个 listed 宇宙；worker 只能靠完整 node-id 前缀触达（逃生通道）。
+- 租约交接（`LeaseAdmin::assign_to`）单点拒绝 worker：临时进程随轮次消亡，租约会在
+  会话中途过期。
+- `rpi --acp`（上游 `packages/rpi-acp` 适配器形态，当前 rpi 宿主尚无此 flag）：整个进程
+  是 stdio 协议桥，不注册 presence、不跑 mailbox/worker，mesh 静默（仅出站 send 可用）。
+- 已知缺口：临时性无法从 argv 判定的运行形态（宿主未来新增的、既非 `--no-session`
+  也非 `--print` 的一次性运行）识别不到，会归为 `normal`；这类 spawner 应显式设置
+  `RPI_MESH_ROLE=worker`。
+
 保留期：presence 10s（心跳 3s；跨机退出后 ~10s 从列表消失），text/cmd 2min，reply 10min，`seen` 30min，已 ack 的信封 1h。信封 payload 与凭据加密落盘。
 
 ## 3. 信封
